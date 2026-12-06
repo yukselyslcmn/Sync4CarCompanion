@@ -461,19 +461,18 @@ object CarSurfaceRenderer : SurfaceCallback {
     }
 
     private fun lockSurfaceCanvas(surface: Surface): Canvas? {
+        // Android 15 / Android Auto Coolwalk yüzey geçişlerinde lockHardwareCanvas() uzak Surface
+        // yok edildiğinde HWUI RenderThread üzerinde SIGABRT ('context with no surface!') üretebiliyor.
+        // lockCanvas(null) yazılım/tampon kilit yolu bu native çökmeden etkilenmeden yakalanabilir.
         return try {
-            surface.lockHardwareCanvas()
-        } catch (_: Exception) {
-            try {
-                surface.lockCanvas(null)
-            } catch (ex: Exception) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastLockErrorLogAtMs >= 3000L) {
-                    lastLockErrorLogAtMs = now
-                    Log.w(TAG, "Surface canvas kilitlenemedi (${ex.javaClass.simpleName}): ${ex.message}")
-                }
-                null
+            surface.lockCanvas(null)
+        } catch (ex: Exception) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastLockErrorLogAtMs >= 3000L) {
+                lastLockErrorLogAtMs = now
+                Log.w(TAG, "Surface canvas kilitlenemedi (${ex.javaClass.simpleName}): ${ex.message}")
             }
+            null
         }
     }
 

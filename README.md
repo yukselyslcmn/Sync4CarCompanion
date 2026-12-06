@@ -22,11 +22,11 @@
 
 ---
 
-### 3. Telefon Kontrol Paneli (Araç Profili ve Çözünürlük Seçimi)
+### 3. Telefon Kontrol Paneli & Yolculuk Karartma Modu
 
-<p align="center">
-  <img src="docs/screenshots/06_telefon_ekrani_kontrol_paneli.png" width="320" alt="Telefon Kontrol Paneli" />
-</p>
+| Modern Kokpit Kontrol Paneli (Obsidian Carbon) | Yolculuk Karartma Modu (`🌙` Uzun Yol Modu) |
+| :---: | :---: |
+| <img src="docs/screenshots/06_telefon_ekrani_kontrol_paneli.png" width="280" alt="Telefon Kontrol Paneli" /> | <img src="docs/screenshots/07_telefon_ekrani_yolculuk_karartma.png" width="280" alt="Yolculuk Karartma Modu" /> |
 
 ---
 
@@ -34,7 +34,7 @@
 
 - **🎬 Araç Ekranında Canlı YouTube & HTML5 Video Oynatma (`CarSurfaceRenderer` + `CompanionVideoMirrorScreen`):**
   - Android Auto `SurfaceCallback` ve `NavigationTemplate` üzerinden araç ekranının donanım `Surface` (`SurfaceContainer`) yüzeyini doğrudan devralır (`onDestroy`'da temiz yaşam döngüsü ayrımı ile).
-  - Standart `WebView.draw(Canvas)` donanım hızlandırmalı HTML5 `<video>` katmanını siyah bıraktığı için, **`PixelCopy.request(window, ...)`** kullanarak telefonun GPU kompozitör tamponundan oynayan YouTube video karelerini yakalar, tek iş parçacığı (`renderHandler`) üzerinde `lockHardwareCanvas()` (`lockCanvas` geri dönüşü ile) kullanarak araç ekranına canlı çizer.
+  - Standart `WebView.draw(Canvas)` donanım hızlandırmalı HTML5 `<video>` katmanını siyah bıraktığı için, **`PixelCopy.request(window, ...)`** kullanarak telefonun GPU kompozitör tamponundan oynayan YouTube video karelerini yakalar, tek iş parçacığı (`renderHandler`) üzerinde Android 15 / Android Auto Coolwalk yüzey geçişlerine karşı güvenli `lockCanvas(null)` tampon kilit yoluyla araç ekranına canlı çizer.
   - **Sıfır Kırpma (`fitCenter`) Tam Ekran & Dikey Uyum:** `computeSourceAndDestRects(...)` ölçekleme mantığı sayesinde telefondaki YouTube hem dikey pencerede hem de tam ekrana (`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`) geçildiğinde Ford Focus SYNC 4 (16:9), Fiat Egea Uconnect 7" ve DHU (`800×480` / `1280×720`) ekranlarına kırpılmadan tam sığar.
   - Android Auto API 7+ sürümlerinde ana panel başlığındaki **`Canlı Video`** kısayolu veya video ekranı üst barındaki **`Oynat / Duraklat`**, **`Web Kısayolları`** ve **`Kontrol Paneli`** butonlarıyla doğrudan kontrol sağlar.
 - **🌙 Uzun Yol & Arka Plan Oynatma (`CarPlaybackForegroundService` + Yolculuk Karartma Modu):**
