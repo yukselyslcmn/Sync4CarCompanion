@@ -33,9 +33,16 @@
 ## ✨ Temel Özellikler
 
 - **🎬 Araç Ekranında Canlı YouTube & HTML5 Video Oynatma (`CarSurfaceRenderer` + `CompanionVideoMirrorScreen`):**
-  - Android Auto `SurfaceCallback` ve `NavigationTemplate` üzerinden araç ekranının donanım `Surface` (`SurfaceContainer`) yüzeyini doğrudan devralır.
-  - Standart `WebView.draw(Canvas)` donanım hızlandırmalı HTML5 `<video>` katmanını siyah bıraktığı için, **`PixelCopy.request(window, ...)`** kullanarak telefonun GPU kompozitör tamponundan oynayan YouTube video karelerini ~22 FPS hızında yakalar ve 16:9 araç ekranına odaklayarak canlı çizer.
-  - Araç ekranının üst barındaki **`Oynat / Duraklat`**, **`Web Kısayolları`** ve **`Kontrol Paneli`** butonlarıyla veya doğrudan araç ekranı yüzeyine dokunarak (`onClick`, `onScroll`) telefondaki videoyu kontrol etme imkanı sunar.
+  - Android Auto `SurfaceCallback` ve `NavigationTemplate` üzerinden araç ekranının donanım `Surface` (`SurfaceContainer`) yüzeyini doğrudan devralır (`onDestroy`'da temiz yaşam döngüsü ayrımı ile).
+  - Standart `WebView.draw(Canvas)` donanım hızlandırmalı HTML5 `<video>` katmanını siyah bıraktığı için, **`PixelCopy.request(window, ...)`** kullanarak telefonun GPU kompozitör tamponundan oynayan YouTube video karelerini yakalar, tek iş parçacığı (`renderHandler`) üzerinde `lockHardwareCanvas()` (`lockCanvas` geri dönüşü ile) kullanarak araç ekranına canlı çizer.
+  - **Sıfır Kırpma (`fitCenter`) Tam Ekran & Dikey Uyum:** `computeSourceAndDestRects(...)` ölçekleme mantığı sayesinde telefondaki YouTube hem dikey pencerede hem de tam ekrana (`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`) geçildiğinde Ford Focus SYNC 4 (16:9), Fiat Egea Uconnect 7" ve DHU (`800×480` / `1280×720`) ekranlarına kırpılmadan tam sığar.
+  - Android Auto API 7+ sürümlerinde ana panel başlığındaki **`Canlı Video`** kısayolu veya video ekranı üst barındaki **`Oynat / Duraklat`**, **`Web Kısayolları`** ve **`Kontrol Paneli`** butonlarıyla doğrudan kontrol sağlar.
+- **🌙 Uzun Yol & Arka Plan Oynatma (`CarPlaybackForegroundService` + Yolculuk Karartma Modu):**
+  - **Arka Plan Medya Servisi & Kilit Ekranı Desteği:** `FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK` ön plan servisi, `MediaSession` entegrasyonu, `PARTIAL_WAKE_LOCK` ve `setShowWhenLocked(true)` ile telefon tuş kilidine alındığında ses ve medya oynatımının kesilmemesini sağlar.
+  - **WebView Görünürlük Koruması (`Page Visibility API`):** YouTube Web'in ekran kapandığında veya arka plana alındığında videoyu otomatik duraklatmasını engelleyen görünürlük koruması enjekte edilir.
+  - **Yolculuk Karartma Modu (`🌙`):** Tarayıcı üst çubuğundaki `🌙` butonuna veya Kontrol Paneli'ndeki **Uzun Yol & Arka Plan Oynatma** kartına basıldığında telefon ekran parlaklığı en düşük seviyeye (`%1`) iner ve kazara dokunmaları önleyen bir dokunma kilit katmanı devreye girer; böylece telefon pili korunurken araç ekranındaki canlı video ve ses kesintisiz devam eder. *(Not: Android donanım ekranı tamamen kilitlendiğinde GPU kompozisyonu durabileceği için uzun yolculuklarda canlı video akışını sürdürmek adına Yolculuk Karartma Modu önerilir.)*
+- **🎨 Modern Kokpit Arayüzü (`Theme.kt`):**
+  - **Obsidian Carbon**, **Electric Copper (`#FF6B35`)**, **Cyber Emerald (`#10D9A3`)** ve **Electric Violet (`#A78BFA`)** renk paletiyle tasarlanmış Material 3 karanlık kokpit teması ve yüksek kontrastlı koyu uçtan uca (`edge-to-edge`) sistem çubukları sunar.
 - **🚘 Çoklu Araç Multimedya Profili Desteği:**
   - **Fiat Egea 2020 (1.4 Fire):** Uconnect™ 7" HD Live ekranı için optimize edilmiş `800×480 (160 DPI)` ve `1024×600 (200 DPI)` 30 FPS profilleri.
   - **Ford Focus Titanium (SYNC 4):** 13.2" geniş ekran için `1280×720 (240 DPI)` ve `1920×1080 (320 DPI)` profilleri.
@@ -51,19 +58,23 @@
 
 ```text
 app/src/main/java/com/sync4/carcompanion/
-├── MainActivity.kt                  # Jetpack Compose Kontrol Paneli + HTML5 WebView Video Tarayıcı
+├── MainActivity.kt                  # Jetpack Compose Kokpit Paneli, HTML5 WebView Tarayıcı & Yolculuk Karartma Modu
 ├── car/
 │   ├── CompanionCarAppService.kt    # Android Auto CarAppService giriş noktası (ALLOW_ALL_HOSTS_VALIDATOR)
-│   ├── CompanionCarSession.kt       # Araç oturumu yaşam döngüsü ve SurfaceCallback kaydı
-│   ├── CompanionMainScreen.kt       # Araç kontrol paneli şablonu (PaneTemplate)
+│   ├── CompanionCarSession.kt       # Araç oturumu yaşam döngüsü ve SurfaceCallback yönetimi
+│   ├── CompanionMainScreen.kt       # Araç kontrol paneli şablonu (PaneTemplate + API 7+ Canlı Video kısayolu)
 │   ├── CompanionBookmarksScreen.kt  # Hızlı web/video kısayolları (ListTemplate -> VideoMirrorScreen)
 │   ├── CompanionVehicleScreen.kt    # Araç modeli seçim ekranı (Fiat Egea 2020 / Ford SYNC 4)
 │   └── CompanionVideoMirrorScreen.kt# Araç ekranında tam ekran canlı video oynatma şablonu (NavigationTemplate)
+├── media/
+│   └── CarPlaybackForegroundService.kt # MediaSession, PARTIAL_WAKE_LOCK ve arka plan ses/oynatma servisi
 ├── mirror/
-│   ├── CarSurfaceRenderer.kt        # PixelCopy + MediaProjection karelerini araç Surface yüzeyine çizen motor
+│   ├── CarSurfaceRenderer.kt        # PixelCopy + MediaProjection karelerini fitCenter ölçekleme ile araç Surface yüzeyine çizen motor
 │   └── ScreenMirrorService.kt       # Ön plan MediaProjection + VirtualDisplay + ImageReader servisi
-└── state/
-    └── CompanionStateRepository.kt  # Telefon, servis ve araç ekranı arasındaki reaktif StateFlow köprüsü
+├── state/
+│   └── CompanionStateRepository.kt  # Telefon, medya servisi ve araç ekranı arasındaki reaktif StateFlow köprüsü
+└── ui/theme/
+    └── Theme.kt                     # Obsidian Carbon / Electric Copper / Cyber Emerald Material 3 kokpit teması
 ```
 
 ---
@@ -85,24 +96,43 @@ app/src/main/java/com/sync4/carcompanion/
 
 ---
 
-## 🧪 Derleme ve Testler
+## 🖥️ DHU (Desktop Head Unit) ile Canlı Test
 
-Projede **78 adet** kapsamlı birim, şablon, servis ve Compose UI testi bulunmaktadır:
+Emülatör (`Pixel_8` API 35+) üzerinde **Android Auto** Geliştirici Ayarları'ndan **Start head unit server** etkinleştirildikten sonra masaüstü simülasyon penceresini başlatabilirsiniz:
 
 ```powershell
-# Tüm birim ve Android Auto şablon testlerini çalıştırma
-.\gradlew.bat :app:testDebugUnitTest
+# 1. ADB port yönlendirmesini açın
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" -s emulator-5554 forward tcp:5277 tcp:5277
 
-# Debug ve imzalı Release APK paketlerini derleme
-.\gradlew.bat :app:assembleDebug :app:assembleRelease
+# 2. Ford SYNC 4 (16:9 720p) veya standart (default.ini — 800x480) DHU penceresini başlatın
+& "$env:LOCALAPPDATA\Android\Sdk\extras\google\auto\desktop-head-unit.exe" -c "$env:LOCALAPPDATA\Android\Sdk\extras\google\auto\config\default_720p.ini"
+```
+
+> **İpucu:** Araç ekranında çift uygulama simgesi görmemek için cihazda/emülatörde yalnızca tek bir paket varyantı (`com.sync4.carcompanion` Release) kurulu olmalıdır; varsa `.debug` paketini kaldırın (`adb uninstall com.sync4.carcompanion.debug`).
+
+---
+
+## 🧪 Derleme ve Testler
+
+Projede **89 adet** kapsamlı birim, yüzey ölçekleme (`CarSurfaceRendererTest`), arka plan medya servisi (`CarPlaybackForegroundServiceTest`), Android Auto şablon ve Compose UI testi bulunmaktadır:
+
+```powershell
+# Tüm testler + lint kontrolü (önerilen)
+.\build.ps1 check
+
+# İmzalı Release APK derleme
+.\build.ps1 release
+
+# Alternatif olarak doğrudan Gradle ile çalıştırma
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
 
 ---
 
 ## 🛠️ Teknoloji Yığını
 
-- **Dil & UI:** Kotlin, Jetpack Compose, Material 3
+- **Dil & UI:** Kotlin, Jetpack Compose, Material 3 (Kokpit Dark Tema)
 - **Derleme & SDK:** AGP 9.x, `compileSdk 37` / `targetSdk 37`, `minSdk 29`
 - **Araç Entegrasyonu:** Jetpack Car App Library (`androidx.car.app:app` & `app-projected` `1.7.0`)
-- **Video & Yansıtma:** `SurfaceCallback`, `NavigationTemplate`, `PixelCopy` (GPU pencere yakalama), `MediaProjection`, `VirtualDisplay`, `ImageReader`
+- **Video, Medya & Yansıtma:** `SurfaceCallback`, `NavigationTemplate`, `PixelCopy` (GPU pencere yakalama), `MediaProjection`, `VirtualDisplay`, `ImageReader`, `MediaSession`, `FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`
 - **Test Altyapısı:** JUnit 4, Robolectric, `androidx.car.app:app-testing`, Compose UI Test
