@@ -6,4 +6,9 @@
     <string name="mirror_channel_desc">Fiat Egea Uconnect ve Ford SYNC 4 için ekran yakalama durum bildirimi</string>
     <string name="mirror_notif_title">%1$s • Yansıtma Aktif</string>
     <string name="mirror_notif_stop">Durdur</string>
+    <string name="playback_channel_name">Arka Plan Medya Oynatma</string>
+    <string name="playback_channel_desc">Uzun yolculuklarda kilit ve arka plan medya oynatma bildirimi</string>
+    <string name="playback_notif_title">%1$s • Arka Plan Oynatma Aktif</string>
+    <string name="playback_notif_text">Tuş kilidi kapansa da tarayıcı medya oturumu korunuyor</string>
+    <string name="playback_notif_play_pause">Oynat / Duraklat</string>
 </resources>

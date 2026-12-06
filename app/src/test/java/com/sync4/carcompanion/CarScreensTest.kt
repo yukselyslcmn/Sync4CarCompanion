@@ -200,6 +200,18 @@ class CarScreensTest {
         assertTrue(top is CompanionVehicleScreen)
     }
 
+    @Test
+    fun mainScreen_headerLiveVideoAction_pushesVideoMirrorScreen() {
+        val c = newCtrl(CompanionMainScreen(carContext))
+        c.moveToState(Lifecycle.State.RESUMED)
+        val liveVideoAction = mainTemplate().header!!.endHeaderActions[1]
+        assertEquals("Canlı Video", liveVideoAction.title.toString())
+        click(liveVideoAction)
+
+        val top = carContext.getCarService(ScreenManager::class.java).top
+        assertTrue(top is com.sync4.carcompanion.car.CompanionVideoMirrorScreen)
+    }
+
     // ---------- Araç seçim ekranı ----------
 
     @Test

@@ -2,6 +2,7 @@ package com.sync4.carcompanion
 
 import android.content.Context
 import androidx.car.app.validation.HostValidator
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -11,6 +12,7 @@ import com.sync4.carcompanion.state.CompanionStateRepository
 import com.sync4.carcompanion.state.MirrorProfile
 import com.sync4.carcompanion.state.VehicleModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -30,6 +32,12 @@ class CarCompanionInstrumentedTest {
             assertTrue(scenario.state.isAtLeast(Lifecycle.State.CREATED))
             scenario.onActivity { activity ->
                 assertNotNull(activity)
+                val insetsController =
+                    WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                assertFalse(
+                    "Koyu tema üst çubuğunda açık renkli durum simgeleri kullanılmalı",
+                    insetsController.isAppearanceLightStatusBars
+                )
             }
             assertEquals(
                 VehicleModel.FIAT_EGEA_2020,

@@ -182,6 +182,12 @@ object CompanionStateRepository {
     private val _pendingNavigationUrl = MutableStateFlow<String?>(null)
     val pendingNavigationUrl: StateFlow<String?> = _pendingNavigationUrl.asStateFlow()
 
+    private val _isBackgroundPlaybackActive = MutableStateFlow(false)
+    val isBackgroundPlaybackActive: StateFlow<Boolean> = _isBackgroundPlaybackActive.asStateFlow()
+
+    private val _isPocketDimMode = MutableStateFlow(false)
+    val isPocketDimMode: StateFlow<Boolean> = _isPocketDimMode.asStateFlow()
+
     fun init(context: Context) {
         if (prefs != null) return
         synchronized(this) {
@@ -244,6 +250,14 @@ object CompanionStateRepository {
 
     fun setCarConnected(connected: Boolean) {
         _isCarConnected.value = connected
+    }
+
+    fun setBackgroundPlaybackActive(active: Boolean) {
+        _isBackgroundPlaybackActive.value = active
+    }
+
+    fun setPocketDimMode(enabled: Boolean) {
+        _isPocketDimMode.value = enabled
     }
 
     fun requestOpenUrl(url: String) {

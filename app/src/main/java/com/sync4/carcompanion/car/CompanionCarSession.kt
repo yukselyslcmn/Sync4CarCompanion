@@ -28,6 +28,14 @@ class CompanionCarSession : Session() {
             override fun onStop(owner: LifecycleOwner) {
                 CompanionStateRepository.setCarConnected(false)
             }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                try {
+                    carContext.getCarService(AppManager::class.java)
+                        .setSurfaceCallback(null)
+                } catch (_: Exception) {
+                }
+            }
         })
     }
 

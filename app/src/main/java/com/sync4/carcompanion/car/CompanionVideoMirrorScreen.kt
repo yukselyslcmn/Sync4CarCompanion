@@ -1,14 +1,11 @@
 package com.sync4.carcompanion.car
 
-import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import com.sync4.carcompanion.mirror.CarSurfaceRenderer
 
 /**
@@ -17,19 +14,6 @@ import com.sync4.carcompanion.mirror.CarSurfaceRenderer
  * üzerine tam ekran olarak çizen canlı video oynatma ekranı.
  */
 class CompanionVideoMirrorScreen(carContext: CarContext) : Screen(carContext) {
-
-    init {
-        lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) {
-                try {
-                    carContext.getCarService(AppManager::class.java)
-                        .setSurfaceCallback(CarSurfaceRenderer)
-                } catch (_: Exception) {
-                    // Bazı test ortamlarında veya izin eksikliğinde güvenli geçiş
-                }
-            }
-        })
-    }
 
     override fun onGetTemplate(): Template {
         val playPauseAction = Action.Builder()

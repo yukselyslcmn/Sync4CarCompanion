@@ -1,6 +1,6 @@
 [versions]
 # AGP 9.5 -> en az Gradle 9.6.0 (wrapper: 9.9.2), JDK 17+ (Android Studio JBR 21/25 uyumlu)
-agp = "9.5.2"
+agp = "9.5.3"
 kotlin = "2.4.21"
 coreKtx = "1.19.1"
 lifecycle = "2.11.1"

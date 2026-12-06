@@ -9,9 +9,11 @@
     <!-- Android 13+ (API 33+) ön plan servis bildirimi görünürlüğü -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Android 14/15/16+ (API 34-36+) MediaProjection ön plan servis izinleri -->
+    <!-- Android 14/15/16+ (API 34-36+) MediaProjection ve Arka Plan Medya ön plan servis izinleri -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android Auto araç ekranı (Surface) üzerine canlı video / ekran yansıtma çizimi için -->
     <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
@@ -72,6 +74,13 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- Uzun Yol Arka Plan Medya ve Kilit Koruması Servisi -->
+        <service
+            android:name=".media.CarPlaybackForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
     </application>
 

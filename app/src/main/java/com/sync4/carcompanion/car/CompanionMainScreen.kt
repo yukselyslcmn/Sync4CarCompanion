@@ -134,6 +134,13 @@ class CompanionMainScreen(carContext: CarContext) : Screen(carContext) {
             }
             .build()
 
+        val liveVideoAction = Action.Builder()
+            .setTitle("Canlı Video")
+            .setOnClickListener {
+                screenManager.push(CompanionVideoMirrorScreen(carContext))
+            }
+            .build()
+
         val pane = Pane.Builder()
             .addRow(vehicleRow)
             .addRow(mirrorStatusRow)
@@ -151,6 +158,7 @@ class CompanionMainScreen(carContext: CarContext) : Screen(carContext) {
                     .setTitle(headerTitle)
                     .setStartHeaderAction(Action.APP_ICON)
                     .addEndHeaderAction(switchVehicleAction)
+                    .addEndHeaderAction(liveVideoAction)
                     .build()
             )
         } else {

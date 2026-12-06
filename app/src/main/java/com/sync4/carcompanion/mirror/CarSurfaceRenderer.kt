@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -72,12 +71,19 @@ object CarSurfaceRenderer : SurfaceCallback {
     @Volatile
     private var captureRootRef: WeakReference<View>? = null
 
+    @Volatile
+    private var fullscreenViewRef: WeakReference<View>? = null
+
+    @Volatile
+    private var isFullscreenVideo: Boolean = false
+
     private var renderThread: HandlerThread? = null
     private var renderHandler: Handler? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val isLoopRunning = AtomicBoolean(false)
     private val isPixelCopyInFlight = AtomicBoolean(false)
     private val renderedFrameCount = AtomicLong(0L)
+    private var lastLockErrorLogAtMs = 0L
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hudBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -107,6 +113,20 @@ object CarSurfaceRenderer : SurfaceCallback {
         if (webViewRef?.get() === webView) {
             webViewRef = null
             captureRootRef = null
+        }
+    }
+
+    /**
+     * Telefonda HTML5 video tam ekran moduna geçildiğinde veya çıkıldığında çağrılır;
+     * böylece araç ekranı da videoyu kenardan kenara tam ekran oynatır.
+     */
+    fun setFullscreenVideoView(view: View?) {
+        val nextFullscreen = view != null
+        val changed = isFullscreenVideo != nextFullscreen
+        fullscreenViewRef = view?.let { WeakReference(it) }
+        isFullscreenVideo = nextFullscreen
+        if (changed) {
+            Log.i(TAG, "Tam ekran video modu: $nextFullscreen")
         }
     }
 
@@ -192,7 +212,7 @@ object CarSurfaceRenderer : SurfaceCallback {
         }
         Log.i(TAG, "Araç video yüzeyi bağlandı: ${width}x$height (${surfaceContainer.dpi} dpi)")
         ensureRenderLoop()
-        drawCurrentFrameToSurface()
+        renderHandler?.post { drawCurrentFrameToSurface() }
     }
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
@@ -200,7 +220,7 @@ object CarSurfaceRenderer : SurfaceCallback {
             synchronized(surfaceLock) {
                 visibleRect = Rect(visibleArea)
             }
-            drawCurrentFrameToSurface()
+            renderHandler?.post { drawCurrentFrameToSurface() }
         }
     }
 
@@ -246,7 +266,9 @@ object CarSurfaceRenderer : SurfaceCallback {
                 rawBitmap
             }
             latestFrameBitmap = cleanBitmap
-            drawBitmapToCarSurface(cleanBitmap)
+            renderHandler?.post {
+                drawBitmapToCarSurface(cleanBitmap)
+            } ?: drawBitmapToCarSurface(cleanBitmap)
             true
         } catch (ex: Exception) {
             Log.w(TAG, "MediaProjection karesi işlenemedi: ${ex.message}")
@@ -305,7 +327,8 @@ object CarSurfaceRenderer : SurfaceCallback {
     }
 
     private fun captureFromAttachedViewAndDraw() {
-        val targetView = captureRootRef?.get()?.takeIf { it.width > 0 && it.height > 0 }
+        val targetView = fullscreenViewRef?.get()?.takeIf { it.width > 0 && it.height > 0 }
+            ?: captureRootRef?.get()?.takeIf { it.width > 0 && it.height > 0 }
             ?: webViewRef?.get()?.takeIf { it.width > 0 && it.height > 0 }
 
         if (targetView == null) {
@@ -326,16 +349,21 @@ object CarSurfaceRenderer : SurfaceCallback {
         ) {
             targetView.post {
                 try {
-                    val vw = targetView.width
-                    val vh = targetView.height
-                    if (vw <= 0 || vh <= 0 || !targetView.isAttachedToWindow) {
+                    val captureView = if (isFullscreenVideo) window.decorView else targetView
+                    val vw = captureView.width
+                    val vh = captureView.height
+                    if (vw <= 0 || vh <= 0 || !captureView.isAttachedToWindow) {
                         isPixelCopyInFlight.set(false)
                         return@post
                     }
 
-                    val loc = IntArray(2)
-                    targetView.getLocationInWindow(loc)
-                    val srcRect = Rect(loc[0], loc[1], loc[0] + vw, loc[1] + vh)
+                    val srcRect = if (isFullscreenVideo) {
+                        Rect(0, 0, vw, vh)
+                    } else {
+                        val loc = IntArray(2)
+                        captureView.getLocationInWindow(loc)
+                        Rect(loc[0], loc[1], loc[0] + vw, loc[1] + vh)
+                    }
 
                     val scale = minOf(
                         targetW.toFloat() / vw.toFloat(),
@@ -355,7 +383,10 @@ object CarSurfaceRenderer : SurfaceCallback {
                                 latestFrameBitmap = destBitmap
                                 drawBitmapToCarSurface(destBitmap)
                             } else {
-                                fallbackSoftwareCapture(targetView, bmpW, bmpH, scale)
+                                destBitmap.recycle()
+                                targetView.post {
+                                    fallbackSoftwareCapture(targetView, bmpW, bmpH, scale)
+                                }
                             }
                         },
                         bgHandler
@@ -405,6 +436,7 @@ object CarSurfaceRenderer : SurfaceCallback {
         bmpH: Int,
         scale: Float
     ) {
+        if (targetView.width <= 0 || targetView.height <= 0 || bmpW <= 0 || bmpH <= 0) return
         try {
             val captured = createBitmap(bmpW, bmpH)
             val canvas = Canvas(captured)
@@ -428,18 +460,30 @@ object CarSurfaceRenderer : SurfaceCallback {
         }
     }
 
+    private fun lockSurfaceCanvas(surface: Surface): Canvas? {
+        return try {
+            surface.lockHardwareCanvas()
+        } catch (_: Exception) {
+            try {
+                surface.lockCanvas(null)
+            } catch (ex: Exception) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastLockErrorLogAtMs >= 3000L) {
+                    lastLockErrorLogAtMs = now
+                    Log.w(TAG, "Surface canvas kilitlenemedi (${ex.javaClass.simpleName}): ${ex.message}")
+                }
+                null
+            }
+        }
+    }
+
     private fun drawBitmapToCarSurface(bitmap: Bitmap) {
         if (bitmap.isRecycled) return
         synchronized(surfaceLock) {
             val surface = activeSurface ?: return
             if (!surface.isValid || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
-            val canvas: Canvas = try {
-                surface.lockCanvas(null)
-            } catch (ex: Exception) {
-                Log.v(TAG, "Surface lockCanvas başarısız: ${ex.message}")
-                return
-            }
+            val canvas: Canvas = lockSurfaceCanvas(surface) ?: return
 
             try {
                 canvas.drawColor(Color.BLACK)
@@ -453,45 +497,18 @@ object CarSurfaceRenderer : SurfaceCallback {
                     val browserUrl = CompanionStateRepository.browserState.value.currentUrl
                     val isYoutubeWatch = browserUrl.contains("youtube.com/watch") ||
                         browserUrl.contains("youtu.be/")
-
-                    if (isYoutubeWatch && bh > bw * 1.15f) {
-                        // Dikey telefon ekranındaki YouTube video oynatıcı bölgesini (üst %48'lik video + başlık alanı)
-                        // araç ekranına (16:9) genişçe odakla
-                        val cropTop = 0
-                        val cropBottom = (bh * 0.52f).toInt().coerceAtMost(bitmap.height)
-                        val srcRect = Rect(0, cropTop, bitmap.width, cropBottom)
-                        val srcW = srcRect.width().toFloat()
-                        val srcH = srcRect.height().toFloat()
-
-                        val scale = minOf(sw / srcW, sh / srcH)
-                        val dstW = srcW * scale
-                        val dstH = srcH * scale
-                        val left = (sw - dstW) / 2f
-                        val top = (sh - dstH) / 2f
-                        val dstRect = RectF(left, top, left + dstW, top + dstH)
-                        canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint)
-                    } else {
-                        val scale = minOf(sw / bw, sh / bh)
-                        val dstW = bw * scale
-                        val dstH = bh * scale
-                        val left = (sw - dstW) / 2f
-                        val top = (sh - dstH) / 2f
-
-                        val matrix = Matrix().apply {
-                            postScale(scale, scale)
-                            postTranslate(left, top)
-                        }
-                        canvas.drawBitmap(bitmap, matrix, bitmapPaint)
-                    }
+                    val (srcRect, dstRect) = computeSourceAndDestRects(
+                        bitmapWidth = bitmap.width,
+                        bitmapHeight = bitmap.height,
+                        surfaceWidth = surfaceWidth,
+                        surfaceHeight = surfaceHeight,
+                        isFullscreenVideo = isFullscreenVideo,
+                        isYoutubeWatch = isYoutubeWatch
+                    )
+                    canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint)
                 }
 
-                val count = renderedFrameCount.incrementAndGet()
-                if (count == 1L || count % 15L == 0L) {
-                    val currentStatus = CompanionStateRepository.mirrorStatus.value
-                    if (currentStatus is MirrorStatus.Active) {
-                        CompanionStateRepository.updateCapturedFrames(count)
-                    }
-                }
+                renderedFrameCount.incrementAndGet()
             } finally {
                 try {
                     surface.unlockCanvasAndPost(canvas)
@@ -507,11 +524,7 @@ object CarSurfaceRenderer : SurfaceCallback {
             val surface = activeSurface ?: return
             if (!surface.isValid || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
-            val canvas: Canvas = try {
-                surface.lockCanvas(null)
-            } catch (_: Exception) {
-                return
-            }
+            val canvas: Canvas = lockSurfaceCanvas(surface) ?: return
 
             try {
                 canvas.drawColor(Color.rgb(15, 23, 42))
@@ -545,5 +558,61 @@ object CarSurfaceRenderer : SurfaceCallback {
                 }
             }
         }
+    }
+
+    /**
+     * Ford Focus SYNC 4 (16:9), Fiat Egea Uconnect ve DHU ekranlarında hem tam ekran
+     * hem de dikey modda görüntüyü asla kırpmadan (`fitCenter` / `minOf`) ölçekler.
+     */
+    internal fun computeSourceAndDestRects(
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        isFullscreenVideo: Boolean,
+        isYoutubeWatch: Boolean
+    ): Pair<Rect, RectF> {
+        val bw = bitmapWidth.toFloat().coerceAtLeast(1f)
+        val bh = bitmapHeight.toFloat().coerceAtLeast(1f)
+        val sw = surfaceWidth.toFloat().coerceAtLeast(1f)
+        val sh = surfaceHeight.toFloat().coerceAtLeast(1f)
+
+        val srcRect = when {
+            isFullscreenVideo && bh > bw * 1.15f -> {
+                // Dikey tam ekranda videonun ortasındaki 16:9 video şeridini al
+                val videoH = (bw * 9f / 16f).coerceAtMost(bh)
+                val cropTop = ((bh - videoH) / 2f).toInt().coerceAtLeast(0)
+                val cropBottom = (cropTop + videoH.toInt()).coerceAtMost(bitmapHeight)
+                Rect(0, cropTop, bitmapWidth, cropBottom.coerceAtLeast(cropTop + 1))
+            }
+            isFullscreenVideo && bw >= bh -> {
+                // 20:9 gibi ultra-geniş telefonlarda yalnızca 16:9 dışındaki yan siyah bantları çıkar
+                val expectedW = bh * 16f / 9f
+                if (bw > expectedW * 1.05f) {
+                    val cropLeft = ((bw - expectedW) / 2f).toInt().coerceAtLeast(0)
+                    val cropRight = (cropLeft + expectedW.toInt()).coerceAtMost(bitmapWidth)
+                    Rect(cropLeft, 0, cropRight.coerceAtLeast(cropLeft + 1), bitmapHeight)
+                } else {
+                    Rect(0, 0, bitmapWidth, bitmapHeight)
+                }
+            }
+            !isFullscreenVideo && isYoutubeWatch && bh > bw * 1.15f -> {
+                // Dikey YouTube sayfasında üst çubuğu (%6) atlayıp 16:9 oynatıcıyı kırpmadan al
+                val cropTop = (bh * 0.06f).toInt().coerceAtLeast(0)
+                val videoH = (bw * 9f / 16f).toInt().coerceAtLeast(1)
+                val cropBottom = (cropTop + videoH).coerceAtMost(bitmapHeight)
+                Rect(0, cropTop, bitmapWidth, cropBottom.coerceAtLeast(cropTop + 1))
+            }
+            else -> Rect(0, 0, bitmapWidth, bitmapHeight)
+        }
+
+        val srcW = srcRect.width().toFloat().coerceAtLeast(1f)
+        val srcH = srcRect.height().toFloat().coerceAtLeast(1f)
+        val scale = minOf(sw / srcW, sh / srcH)
+        val dstW = srcW * scale
+        val dstH = srcH * scale
+        val left = (sw - dstW) / 2f
+        val top = (sh - dstH) / 2f
+        return srcRect to RectF(left, top, left + dstW, top + dstH)
     }
 }

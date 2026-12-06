@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -21,6 +23,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,6 +32,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,8 +59,10 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -95,7 +101,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -113,6 +125,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sync4.carcompanion.media.CarPlaybackForegroundService
 import com.sync4.carcompanion.mirror.ScreenMirrorService
 import com.sync4.carcompanion.state.BrowserState
 import com.sync4.carcompanion.state.CompanionStateRepository
@@ -132,12 +145,21 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CompanionStateRepository.init(applicationContext)
-        enableEdgeToEdge()
+        setShowWhenLocked(true)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
 
         setContent {
             Sync4CarCompanionTheme(darkTheme = true) {
                 CompanionAppRoot(
                     onToggleSystemBars = { fullscreen ->
+                        requestedOrientation = if (fullscreen) {
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
                         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
                         if (fullscreen) {
                             insetsController.systemBarsBehavior =
@@ -145,6 +167,15 @@ class MainActivity : ComponentActivity() {
                             insetsController.hide(WindowInsetsCompat.Type.systemBars())
                         } else {
                             insetsController.show(WindowInsetsCompat.Type.systemBars())
+                        }
+                    },
+                    onTogglePocketDim = { dim ->
+                        window.attributes = window.attributes.apply {
+                            screenBrightness = if (dim) {
+                                0.01f
+                            } else {
+                                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            }
                         }
                     }
                 )
@@ -161,7 +192,8 @@ private enum class CompanionTab(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CompanionAppRoot(
-    onToggleSystemBars: (Boolean) -> Unit
+    onToggleSystemBars: (Boolean) -> Unit,
+    onTogglePocketDim: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -172,6 +204,8 @@ private fun CompanionAppRoot(
     val browserState by CompanionStateRepository.browserState.collectAsStateWithLifecycle()
     val isCarConnected by CompanionStateRepository.isCarConnected.collectAsStateWithLifecycle()
     val pendingUrl by CompanionStateRepository.pendingNavigationUrl.collectAsStateWithLifecycle()
+    val isBackgroundPlaybackActive by CompanionStateRepository.isBackgroundPlaybackActive.collectAsStateWithLifecycle()
+    val isPocketDimMode by CompanionStateRepository.isPocketDimMode.collectAsStateWithLifecycle()
 
     var activeTabIndex by rememberSaveable { mutableIntStateOf(CompanionTab.DASHBOARD.ordinal) }
     val activeTab = CompanionTab.entries[activeTabIndex]
@@ -187,17 +221,34 @@ private fun CompanionAppRoot(
         mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
     }
 
-    // Ekran yansıtma, araç bağlantısı veya tam ekran video aktifken telefon ekranının zaman aşımıyla kapanmasını önle
+    DisposableEffect(Unit) {
+        onDispose {
+            com.sync4.carcompanion.mirror.CarSurfaceRenderer.setFullscreenVideoView(null)
+        }
+    }
+
+    // Ekran yansıtma, araç bağlantısı, tam ekran video veya yolculuk karartma modu aktifken
+    // telefon ekranının zaman aşımıyla kapanmasını önle
     val hostView = LocalView.current
     val shouldKeepScreenOn = isCarConnected ||
         activeTab == CompanionTab.BROWSER ||
         mirrorStatus is MirrorStatus.Active ||
         mirrorStatus is MirrorStatus.Starting ||
-        fullscreenCustomView != null
+        fullscreenCustomView != null ||
+        isPocketDimMode
     DisposableEffect(hostView, shouldKeepScreenOn) {
         hostView.keepScreenOn = shouldKeepScreenOn
         onDispose {
             hostView.keepScreenOn = false
+        }
+    }
+
+    DisposableEffect(isPocketDimMode) {
+        onTogglePocketDim(isPocketDimMode)
+        onDispose {
+            if (isPocketDimMode) {
+                onTogglePocketDim(false)
+            }
         }
     }
 
@@ -215,11 +266,13 @@ private fun CompanionAppRoot(
                 onToggleSystemBars(true)
             },
             onExitFullscreen = {
+                com.sync4.carcompanion.mirror.CarSurfaceRenderer.setFullscreenVideoView(null)
                 fullscreenCustomView = null
                 fullscreenCustomViewCallback = null
                 onToggleSystemBars(false)
             },
             onRenderProcessGone = {
+                com.sync4.carcompanion.mirror.CarSurfaceRenderer.setFullscreenVideoView(null)
                 fullscreenCustomView = null
                 fullscreenCustomViewCallback = null
                 onToggleSystemBars(false)
@@ -244,8 +297,10 @@ private fun CompanionAppRoot(
                     com.sync4.carcompanion.mirror.CarSurfaceRenderer.attachPhoneViews(webView)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    // Araç ekranı bağlıyken WebView arka planda dursa bile video akışı kesilmesin
-                    if (!CompanionStateRepository.isCarConnected.value) {
+                    // Araç ekranı veya arka plan medya koruması aktifken WebView duraklatılmasın
+                    if (!CompanionStateRepository.isCarConnected.value &&
+                        !CompanionStateRepository.isBackgroundPlaybackActive.value
+                    ) {
                         webView.onPause()
                     }
                 }
@@ -325,6 +380,7 @@ private fun CompanionAppRoot(
     ) {
         when {
             fullscreenCustomView != null -> {
+                com.sync4.carcompanion.mirror.CarSurfaceRenderer.setFullscreenVideoView(null)
                 fullscreenCustomViewCallback?.onCustomViewHidden()
                 fullscreenCustomView = null
                 fullscreenCustomViewCallback = null
@@ -342,8 +398,13 @@ private fun CompanionAppRoot(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground
+                    ),
                     title = {
                         Column {
                             Text(
@@ -370,29 +431,44 @@ private fun CompanionAppRoot(
                 )
             },
             bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = activeTab == CompanionTab.DASHBOARD,
-                        onClick = { activeTabIndex = CompanionTab.DASHBOARD.ordinal },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.DirectionsCar,
-                                contentDescription = CompanionTab.DASHBOARD.label
-                            )
-                        },
-                        label = { Text(CompanionTab.DASHBOARD.label) }
-                    )
-                    NavigationBarItem(
-                        selected = activeTab == CompanionTab.BROWSER,
-                        onClick = { activeTabIndex = CompanionTab.BROWSER.ordinal },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = CompanionTab.BROWSER.label
-                            )
-                        },
-                        label = { Text(CompanionTab.BROWSER.label) }
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(
+                        containerColor = Color(0xFF0F1219),
+                        tonalElevation = 0.dp
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == CompanionTab.DASHBOARD,
+                            onClick = { activeTabIndex = CompanionTab.DASHBOARD.ordinal },
+                            colors = navColors,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DirectionsCar,
+                                    contentDescription = CompanionTab.DASHBOARD.label
+                                )
+                            },
+                            label = { Text(CompanionTab.DASHBOARD.label) }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == CompanionTab.BROWSER,
+                            onClick = { activeTabIndex = CompanionTab.BROWSER.ordinal },
+                            colors = navColors,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Language,
+                                    contentDescription = CompanionTab.BROWSER.label
+                                )
+                            },
+                            label = { Text(CompanionTab.BROWSER.label) }
+                        )
+                    }
                 }
             }
         ) { innerPadding ->
@@ -408,6 +484,8 @@ private fun CompanionAppRoot(
                             mirrorStatus = mirrorStatus,
                             selectedProfile = selectedProfile,
                             isCarConnected = isCarConnected,
+                            isBackgroundPlaybackActive = isBackgroundPlaybackActive,
+                            isPocketDimMode = isPocketDimMode,
                             hasNotificationPermission = hasNotificationPermission,
                             onRequestNotificationPermission = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -420,6 +498,16 @@ private fun CompanionAppRoot(
                             onSelectProfile = CompanionStateRepository::selectProfile,
                             onStartMirror = requestMirrorStart,
                             onStopMirror = { ScreenMirrorService.stop(context) },
+                            onToggleBackgroundPlayback = {
+                                if (isBackgroundPlaybackActive) {
+                                    CarPlaybackForegroundService.stop(context)
+                                } else {
+                                    CarPlaybackForegroundService.start(context)
+                                }
+                            },
+                            onTogglePocketDimMode = {
+                                CompanionStateRepository.setPocketDimMode(!isPocketDimMode)
+                            },
                             onOpenBookmark = { url ->
                                 CompanionStateRepository.requestOpenUrl(url)
                             }
@@ -430,6 +518,10 @@ private fun CompanionAppRoot(
                         BrowserPane(
                             webView = webView,
                             browserState = browserState,
+                            isPocketDimMode = isPocketDimMode,
+                            onTogglePocketDimMode = {
+                                CompanionStateRepository.setPocketDimMode(!isPocketDimMode)
+                            },
                             onNavigateToUrl = { rawInput ->
                                 val normalized = CompanionStateRepository.normalizeUrl(rawInput)
                                 webView.loadUrl(normalized)
@@ -477,8 +569,43 @@ private fun CompanionAppRoot(
                             )
                         )
                     }
+                    com.sync4.carcompanion.mirror.CarSurfaceRenderer.setFullscreenVideoView(container)
                 }
             )
+        }
+
+        // Uzun Yol Karartma & Dokunma Kilidi Katmanı (GPU video tamponunu karartmadan korur)
+        if (isPocketDimMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                OutlinedButton(
+                    onClick = { CompanionStateRepository.setPocketDimMode(false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 96.dp),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        contentColor = MaterialTheme.colorScheme.secondary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Karartma Modundan Çık")
+                }
+            }
         }
     }
 }
@@ -490,8 +617,8 @@ private fun StatusPill(
     isMirroring: Boolean
 ) {
     val dotColor = when {
-        isMirroring -> Color(0xFF34D399)
-        isConnected -> Color(0xFF38BDF8)
+        isMirroring -> Color(0xFF10D9A3)
+        isConnected -> Color(0xFFFF6B35)
         else -> Color(0xFF64748B)
     }
     val statusText = when {
@@ -503,10 +630,14 @@ private fun StatusPill(
     Surface(
         modifier = Modifier.padding(end = 12.dp),
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceVariant
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isMirroring || isConnected) dotColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+        )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -518,9 +649,41 @@ private fun StatusPill(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.labelMedium
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium
             )
         }
+    }
+}
+
+@Composable
+private fun SectionIconBadge(
+    icon: ImageVector,
+    accentColor: Color,
+    sizeDp: Int = 40
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(accentColor.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size((sizeDp * 0.54f).dp)
+        )
+    }
+}
+
+private fun bookmarkAccentColor(title: String): Color {
+    return when {
+        title.contains("YouTube", ignoreCase = true) -> Color(0xFFFF4D6D)
+        title.contains("tabii", ignoreCase = true) -> Color(0xFF10D9A3)
+        title.contains("Fiat", ignoreCase = true) || title.contains("Ford", ignoreCase = true) -> Color(0xFFFF6B35)
+        else -> Color(0xFFA78BFA)
     }
 }
 
@@ -531,15 +694,21 @@ private fun DashboardPane(
     mirrorStatus: MirrorStatus,
     selectedProfile: MirrorProfile,
     isCarConnected: Boolean,
+    isBackgroundPlaybackActive: Boolean,
+    isPocketDimMode: Boolean,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onSelectVehicle: (VehicleModel) -> Unit,
     onSelectProfile: (MirrorProfile) -> Unit,
     onStartMirror: () -> Unit,
     onStopMirror: () -> Unit,
+    onToggleBackgroundPlayback: () -> Unit,
+    onTogglePocketDimMode: () -> Unit,
     onOpenBookmark: (String) -> Unit
 ) {
     val isMirrorActive = mirrorStatus is MirrorStatus.Active || mirrorStatus is MirrorStatus.Starting
+    val cardShape = RoundedCornerShape(22.dp)
+    val cardBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
     Column(
         modifier = Modifier
@@ -551,6 +720,8 @@ private fun DashboardPane(
         // Bildirim İzni Uyarısı (Android 13+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
             Card(
+                shape = cardShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                 )
@@ -566,10 +737,10 @@ private fun DashboardPane(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                        SectionIconBadge(
+                            icon = Icons.Rounded.NotificationsActive,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            sizeDp = 36
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
@@ -578,7 +749,10 @@ private fun DashboardPane(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(onClick = onRequestNotificationPermission) {
+                    OutlinedButton(
+                        onClick = onRequestNotificationPermission,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
                         Text("İzin Ver")
                     }
                 }
@@ -587,6 +761,8 @@ private fun DashboardPane(
 
         // Araç Modeli Seçimi Kartı (Fiat Egea 2020 1.4 Fire & Ford Focus SYNC 4)
         Card(
+            shape = cardShape,
+            border = cardBorder,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
             )
@@ -595,15 +771,14 @@ private fun DashboardPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.DirectionsCar,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                    SectionIconBadge(
+                        icon = Icons.Rounded.DirectionsCar,
+                        accentColor = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "Araç Modeli & Multimedya Profili",
@@ -620,27 +795,41 @@ private fun DashboardPane(
 
                 VehicleModel.entries.forEach { vehicle ->
                     val isSelected = vehicle == selectedVehicle
+                    val vehicleGradient = if (isSelected) {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            )
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
+                        )
+                    }
+
                     OutlinedCard(
                         onClick = { onSelectVehicle(vehicle) },
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
+                            width = if (isSelected) 1.5.dp else 1.dp,
                             color = if (isSelected) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.surfaceVariant
+                                MaterialTheme.colorScheme.outlineVariant
                             }
                         ),
                         colors = CardDefaults.outlinedCardColors(
-                            containerColor = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            }
+                            containerColor = Color.Transparent
                         )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(vehicleGradient)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -671,14 +860,16 @@ private fun DashboardPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Usb,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.secondary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -692,6 +883,8 @@ private fun DashboardPane(
 
         // MediaProjection Ekran Yansıtma Kartı
         Card(
+            shape = cardShape,
+            border = cardBorder,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
             )
@@ -703,16 +896,19 @@ private fun DashboardPane(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (isMirrorActive) {
+                    SectionIconBadge(
+                        icon = if (isMirrorActive) {
                             Icons.Rounded.CastConnected
                         } else {
                             Icons.Rounded.Cast
                         },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        accentColor = if (isMirrorActive) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "MediaProjection Ekran Yansıtma",
@@ -728,12 +924,16 @@ private fun DashboardPane(
                                 is MirrorStatus.Error -> "Hata: ${mirrorStatus.message}"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isMirrorActive) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Text(
                     text = "Çözünürlük Profili (${selectedVehicle.systemName})",
@@ -743,13 +943,18 @@ private fun DashboardPane(
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     MirrorProfile.entries.forEach { profile ->
                         FilterChip(
                             selected = selectedProfile == profile,
                             enabled = !isMirrorActive,
                             onClick = { onSelectProfile(profile) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
                             label = { Text(profile.title) }
                         )
                     }
@@ -764,19 +969,25 @@ private fun DashboardPane(
                 if (!isMirrorActive) {
                     Button(
                         onClick = onStartMirror,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayCircle,
                             contentDescription = null
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Ekran Yansıtmayı Başlat")
+                        Text("Ekran Yansıtmayı Başlat", fontWeight = FontWeight.SemiBold)
                     }
                 } else {
                     Button(
                         onClick = onStopMirror,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White
@@ -787,7 +998,7 @@ private fun DashboardPane(
                             contentDescription = null
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Ekran Yansıtmayı Durdur")
+                        Text("Ekran Yansıtmayı Durdur", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -795,6 +1006,12 @@ private fun DashboardPane(
 
         // Android Auto Bağlantı Durum Kartı
         Card(
+            shape = cardShape,
+            border = if (isCarConnected) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+            } else {
+                cardBorder
+            },
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
             )
@@ -803,15 +1020,18 @@ private fun DashboardPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.DirectionsCar,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                    SectionIconBadge(
+                        icon = Icons.Rounded.DirectionsCar,
+                        accentColor = if (isCarConnected) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "Android Auto (${selectedVehicle.shortTitle})",
                         style = MaterialTheme.typography.titleMedium,
@@ -830,8 +1050,148 @@ private fun DashboardPane(
             }
         }
 
+        // Uzun Yol & Arka Plan Oynatma Kartı
+        Card(
+            shape = cardShape,
+            border = if (isBackgroundPlaybackActive || isPocketDimMode) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+            } else {
+                cardBorder
+            },
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionIconBadge(
+                        icon = Icons.Rounded.Headphones,
+                        accentColor = if (isBackgroundPlaybackActive) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Uzun Yol & Arka Plan Oynatma",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isBackgroundPlaybackActive) {
+                                "Aktif • Tuş kilidi kapansa da tarayıcı sesi sürdürülür"
+                            } else {
+                                "Tuş kilidinde sesi koruyun veya ekranı %1 parlaklığa düşürün"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isBackgroundPlaybackActive) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                OutlinedButton(
+                    onClick = onToggleBackgroundPlayback,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isBackgroundPlaybackActive) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        }
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isBackgroundPlaybackActive) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        contentColor = if (isBackgroundPlaybackActive) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isBackgroundPlaybackActive) {
+                            "Arka Plan Ses Korumasını Durdur"
+                        } else {
+                            "Arka Plan Ses & Kilit Koruması"
+                        }
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onTogglePocketDimMode,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isPocketDimMode) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        }
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isPocketDimMode) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        contentColor = if (isPocketDimMode) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isPocketDimMode) {
+                            "Yolculuk Karartma Modunu Kapat"
+                        } else {
+                            "Yolculuk Karartma Modu (%1 Parlaklık)"
+                        }
+                    )
+                }
+            }
+        }
+
         // Hızlı Web & Video Kısayolları
         Card(
+            shape = cardShape,
+            border = cardBorder,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
             )
@@ -842,44 +1202,66 @@ private fun DashboardPane(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Hızlı Web & Video Kaynakları",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Seçilen kaynak dahili WebView sekmesinde tam ekran video desteğiyle açılır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionIconBadge(
+                        icon = Icons.Rounded.Language,
+                        accentColor = MaterialTheme.colorScheme.tertiary
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Hızlı Web & Video Kaynakları",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Seçilen kaynak dahili WebView sekmesinde tam ekran video desteğiyle açılır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
 
                 CompanionStateRepository.defaultBookmarks.forEachIndexed { index, bookmark ->
-                    if (index > 0) HorizontalDivider()
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val accent = bookmarkAccentColor(bookmark.title)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onOpenBookmark(bookmark.url) }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = bookmark.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SectionIconBadge(
+                                icon = Icons.Rounded.PlayCircle,
+                                accentColor = accent,
+                                sizeDp = 36
                             )
-                            Text(
-                                text = bookmark.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = bookmark.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = bookmark.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = accent
                         )
                     }
                 }
@@ -892,6 +1274,8 @@ private fun DashboardPane(
 private fun BrowserPane(
     webView: WebView,
     browserState: BrowserState,
+    isPocketDimMode: Boolean,
+    onTogglePocketDimMode: () -> Unit,
     onNavigateToUrl: (String) -> Unit,
     onToggleDesktopMode: () -> Unit
 ) {
@@ -902,14 +1286,14 @@ private fun BrowserPane(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
+            color = Color(0xFF0F1219),
+            tonalElevation = 0.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -936,6 +1320,13 @@ private fun BrowserPane(
                         onValueChange = { urlInput = it },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                        ),
                         textStyle = MaterialTheme.typography.bodySmall,
                         placeholder = {
                             Text(
@@ -985,13 +1376,28 @@ private fun BrowserPane(
                             }
                         )
                     }
+                    IconButton(onClick = onTogglePocketDimMode) {
+                        Icon(
+                            imageVector = Icons.Rounded.DarkMode,
+                            contentDescription = "Yolculuk Karartma Modu",
+                            tint = if (isPocketDimMode) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                 }
 
                 if (browserState.isLoading) {
                     LinearProgressIndicator(
                         progress = { (browserState.progress / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
+                } else {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -1075,6 +1481,7 @@ private fun createConfiguredWebView(
                         canGoForward = view?.canGoForward() == true
                     )
                 }
+                injectBackgroundPlaybackGuard(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -1089,6 +1496,7 @@ private fun createConfiguredWebView(
                         canGoForward = view?.canGoForward() == true
                     )
                 }
+                injectBackgroundPlaybackGuard(view)
                 if (url?.contains("youtube.com/watch") == true) {
                     view?.evaluateJavascript(
                         """
@@ -1170,6 +1578,25 @@ private fun createConfiguredWebView(
 
         loadUrl(initialUrl)
     }
+}
+
+private fun injectBackgroundPlaybackGuard(view: WebView?) {
+    view?.evaluateJavascript(
+        """
+        (function() {
+            if (window.__carCompanionVisibilityGuard) return;
+            window.__carCompanionVisibilityGuard = true;
+            try {
+                Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+            } catch (e) {}
+            document.addEventListener('visibilitychange', function(e) {
+                e.stopImmediatePropagation();
+            }, true);
+        })();
+        """.trimIndent(),
+        null
+    )
 }
 
 private fun checkNotificationPermission(context: Context): Boolean {
