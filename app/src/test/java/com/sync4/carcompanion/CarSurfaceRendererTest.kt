@@ -204,4 +204,27 @@ class CarSurfaceRendererTest {
             secondTexture.release()
         }
     }
+
+    @Test
+    fun computeSourceAndDestRects_mediaProjectionNonYoutubeMode_preservesFullFrame() {
+        val (src, dst) = CarSurfaceRenderer.computeSourceAndDestRects(
+            bitmapWidth = 800,
+            bitmapHeight = 480,
+            surfaceWidth = 800,
+            surfaceHeight = 400,
+            isFullscreenVideo = false,
+            isYoutubeWatch = false
+        )
+        assertEquals(Rect(0, 0, 800, 480), src)
+        assertTrue(dst.left >= 0f && dst.top >= 0f)
+        assertTrue(dst.right <= 800.5f && dst.bottom <= 400.5f)
+    }
+
+    @Test
+    fun shouldBackoffSurfaceRetry_triggersAfterConsecutiveLockFailures() {
+        assertTrue(!CarSurfaceRenderer.shouldBackoffSurfaceRetry(0))
+        assertTrue(!CarSurfaceRenderer.shouldBackoffSurfaceRetry(4))
+        assertTrue(CarSurfaceRenderer.shouldBackoffSurfaceRetry(5))
+        assertTrue(CarSurfaceRenderer.shouldBackoffSurfaceRetry(10))
+    }
 }

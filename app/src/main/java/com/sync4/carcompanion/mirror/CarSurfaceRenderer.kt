@@ -47,6 +47,8 @@ object CarSurfaceRenderer : SurfaceCallback {
 
     private const val TAG = "CarSurfaceRenderer"
     private const val CAPTURE_INTERVAL_MS = 45L // ~22 FPS akıcı video yakalama
+    private const val SURFACE_RECOVERY_RETRY_MS = 1000L
+    private const val MAX_CONSECUTIVE_LOCK_FAILURES = 5
 
     private val surfaceLock = Any()
 
@@ -66,7 +68,15 @@ object CarSurfaceRenderer : SurfaceCallback {
     private var latestFrameBitmap: Bitmap? = null
 
     @Volatile
+    private var latestFrameValidWidth: Int = 0
+
+    @Volatile
     private var pixelCopyBufferBitmap: Bitmap? = null
+
+    @Volatile
+    private var mediaProjectionBufferBitmap: Bitmap? = null
+
+    private val mediaProjectionLock = Any()
 
     @Volatile
     private var webViewRef: WeakReference<WebView>? = null
@@ -87,6 +97,9 @@ object CarSurfaceRenderer : SurfaceCallback {
     private val isPixelCopyInFlight = AtomicBoolean(false)
     private val renderedFrameCount = AtomicLong(0L)
     private var lastLockErrorLogAtMs = 0L
+
+    @Volatile
+    private var consecutiveLockFailures = 0
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hudBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -214,6 +227,7 @@ object CarSurfaceRenderer : SurfaceCallback {
             surfaceWidth = width
             surfaceHeight = height
             visibleRect = Rect(0, 0, width, height)
+            consecutiveLockFailures = 0
         }
         // Önceki Binder Surface kopyasını serbest bırak ki BufferQueueProducer::disconnect(API_CPU)
         // hemen çalışsın ve yeni Surface'te 'already connected (cur=2 req=2)' hatası oluşmasın.
@@ -257,6 +271,7 @@ object CarSurfaceRenderer : SurfaceCallback {
             activeSurface = null
             surfaceWidth = 0
             surfaceHeight = 0
+            consecutiveLockFailures = 0
         }
         stopRenderLoop()
         if (surfaceToRelease != null) {
@@ -275,7 +290,7 @@ object CarSurfaceRenderer : SurfaceCallback {
 
     /**
      * [ScreenMirrorService] içindeki `ImageReader`'dan gelen `RGBA_8888` donanım ekran karesini
-     * [Bitmap]'e dönüştürüp anında araç ekranındaki [Surface] üzerine çizer.
+     * yeniden kullanılabilir [Bitmap] tamponuna kopyalayıp anında araç ekranındaki [Surface] üzerine çizer.
      */
     fun onMediaProjectionImage(image: Image): Boolean {
         val plane = image.planes.firstOrNull() ?: return false
@@ -287,23 +302,32 @@ object CarSurfaceRenderer : SurfaceCallback {
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
         val rowPadding = rowStride - pixelStride * width
-        val paddedWidth = width + if (pixelStride > 0) rowPadding / pixelStride else 0
+        val paddedWidth = (width + if (pixelStride > 0) rowPadding / pixelStride else 0)
+            .coerceAtLeast(width)
 
         return try {
-            buffer.rewind()
-            val rawBitmap = createBitmap(paddedWidth.coerceAtLeast(width), height)
-            rawBitmap.copyPixelsFromBuffer(buffer)
-            val cleanBitmap = if (paddedWidth > width) {
-                Bitmap.createBitmap(rawBitmap, 0, 0, width, height).also {
-                    rawBitmap.recycle()
+            synchronized(mediaProjectionLock) {
+                buffer.rewind()
+                val existing = mediaProjectionBufferBitmap
+                val reusable = if (
+                    existing != null &&
+                    !existing.isRecycled &&
+                    existing.width == paddedWidth &&
+                    existing.height == height
+                ) {
+                    existing
+                } else {
+                    createBitmap(paddedWidth, height).also { mediaProjectionBufferBitmap = it }
                 }
-            } else {
-                rawBitmap
+                reusable.copyPixelsFromBuffer(buffer)
+                latestFrameBitmap = reusable
+                latestFrameValidWidth = width
+                drawBitmapToCarSurface(
+                    bitmap = reusable,
+                    validWidth = width,
+                    isMediaProjectionFrame = true
+                )
             }
-            latestFrameBitmap = cleanBitmap
-            renderHandler?.post {
-                drawBitmapToCarSurface(cleanBitmap)
-            } ?: drawBitmapToCarSurface(cleanBitmap)
             true
         } catch (ex: Exception) {
             Log.w(TAG, "MediaProjection karesi işlenemedi: ${ex.message}")
@@ -316,7 +340,8 @@ object CarSurfaceRenderer : SurfaceCallback {
      */
     fun submitBitmapFrame(bitmap: Bitmap) {
         latestFrameBitmap = bitmap
-        drawBitmapToCarSurface(bitmap)
+        latestFrameValidWidth = bitmap.width
+        drawBitmapToCarSurface(bitmap, validWidth = bitmap.width)
     }
 
     private fun ensureRenderLoop() {
@@ -331,13 +356,19 @@ object CarSurfaceRenderer : SurfaceCallback {
         val tick = object : Runnable {
             override fun run() {
                 if (!isLoopRunning.get() || activeSurface == null) return
+                val inBackoff = shouldBackoffSurfaceRetry(consecutiveLockFailures)
                 val mirrorStatus = CompanionStateRepository.mirrorStatus.value
-                if (mirrorStatus !is MirrorStatus.Active) {
+                if (!inBackoff && mirrorStatus !is MirrorStatus.Active) {
                     captureFromAttachedViewAndDraw()
                 } else {
                     drawCurrentFrameToSurface()
                 }
-                handler.postDelayed(this, CAPTURE_INTERVAL_MS)
+                val delayMs = if (shouldBackoffSurfaceRetry(consecutiveLockFailures)) {
+                    SURFACE_RECOVERY_RETRY_MS
+                } else {
+                    CAPTURE_INTERVAL_MS
+                }
+                handler.postDelayed(this, delayMs)
             }
         }
         handler.post(tick)
@@ -426,7 +457,8 @@ object CarSurfaceRenderer : SurfaceCallback {
                             try {
                                 if (copyResult == PixelCopy.SUCCESS) {
                                     latestFrameBitmap = destBitmap
-                                    drawBitmapToCarSurface(destBitmap)
+                                    latestFrameValidWidth = destBitmap.width
+                                    drawBitmapToCarSurface(destBitmap, validWidth = destBitmap.width)
                                 } else {
                                     targetView.post {
                                         fallbackSoftwareCapture(targetView, bmpW, bmpH, scale)
@@ -490,8 +522,9 @@ object CarSurfaceRenderer : SurfaceCallback {
             canvas.scale(scale, scale)
             targetView.draw(canvas)
             latestFrameBitmap = captured
+            latestFrameValidWidth = captured.width
             renderHandler?.post {
-                drawBitmapToCarSurface(captured)
+                drawBitmapToCarSurface(captured, validWidth = captured.width)
             }
         } catch (ex: Exception) {
             Log.v(TAG, "Yazılım tabanlı WebView yakalama atlandı: ${ex.message}")
@@ -501,7 +534,8 @@ object CarSurfaceRenderer : SurfaceCallback {
     private fun drawCurrentFrameToSurface() {
         val bmp = latestFrameBitmap
         if (bmp != null && !bmp.isRecycled) {
-            drawBitmapToCarSurface(bmp)
+            val validW = latestFrameValidWidth.takeIf { it in 1..bmp.width } ?: bmp.width
+            drawBitmapToCarSurface(bmp, validWidth = validW)
         } else {
             drawPlaceholderToCarSurface()
         }
@@ -512,8 +546,11 @@ object CarSurfaceRenderer : SurfaceCallback {
         // yok edildiğinde HWUI RenderThread üzerinde SIGABRT ('context with no surface!') üretebiliyor.
         // lockCanvas(null) yazılım/tampon kilit yolu bu native çökmeden etkilenmeden yakalanabilir.
         return try {
-            surface.lockCanvas(null)
+            surface.lockCanvas(null).also {
+                consecutiveLockFailures = 0
+            }
         } catch (ex: Exception) {
+            consecutiveLockFailures = (consecutiveLockFailures + 1).coerceAtMost(MAX_CONSECUTIVE_LOCK_FAILURES + 1)
             val now = android.os.SystemClock.elapsedRealtime()
             if (now - lastLockErrorLogAtMs >= 3000L) {
                 lastLockErrorLogAtMs = now
@@ -523,7 +560,14 @@ object CarSurfaceRenderer : SurfaceCallback {
         }
     }
 
-    private fun drawBitmapToCarSurface(bitmap: Bitmap) {
+    internal fun shouldBackoffSurfaceRetry(consecutiveFailures: Int): Boolean =
+        consecutiveFailures >= MAX_CONSECUTIVE_LOCK_FAILURES
+
+    private fun drawBitmapToCarSurface(
+        bitmap: Bitmap,
+        validWidth: Int = bitmap.width,
+        isMediaProjectionFrame: Boolean = false
+    ) {
         if (bitmap.isRecycled) return
         synchronized(surfaceLock) {
             val surface = activeSurface ?: return
@@ -534,21 +578,24 @@ object CarSurfaceRenderer : SurfaceCallback {
             try {
                 canvas.drawColor(Color.BLACK)
 
-                val bw = bitmap.width.toFloat()
+                val effectiveWidth = validWidth.coerceIn(1, bitmap.width)
+                val bw = effectiveWidth.toFloat()
                 val bh = bitmap.height.toFloat()
-                val sw = surfaceWidth.toFloat()
-                val sh = surfaceHeight.toFloat()
 
                 if (bw > 0f && bh > 0f) {
+                    val isMirrorMode = isMediaProjectionFrame ||
+                        CompanionStateRepository.mirrorStatus.value is MirrorStatus.Active
                     val browserUrl = CompanionStateRepository.browserState.value.currentUrl
-                    val isYoutubeWatch = browserUrl.contains("youtube.com/watch") ||
-                        browserUrl.contains("youtu.be/")
+                    val isYoutubeWatch = !isMirrorMode && (
+                        browserUrl.contains("youtube.com/watch") ||
+                            browserUrl.contains("youtu.be/")
+                        )
                     val (srcRect, dstRect) = computeSourceAndDestRects(
-                        bitmapWidth = bitmap.width,
+                        bitmapWidth = effectiveWidth,
                         bitmapHeight = bitmap.height,
                         surfaceWidth = surfaceWidth,
                         surfaceHeight = surfaceHeight,
-                        isFullscreenVideo = isFullscreenVideo,
+                        isFullscreenVideo = !isMirrorMode && isFullscreenVideo,
                         isYoutubeWatch = isYoutubeWatch
                     )
                     canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint)
