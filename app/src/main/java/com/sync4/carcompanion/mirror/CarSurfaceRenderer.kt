@@ -66,6 +66,9 @@ object CarSurfaceRenderer : SurfaceCallback {
     private var latestFrameBitmap: Bitmap? = null
 
     @Volatile
+    private var pixelCopyBufferBitmap: Bitmap? = null
+
+    @Volatile
     private var webViewRef: WeakReference<WebView>? = null
 
     @Volatile
@@ -204,11 +207,21 @@ object CarSurfaceRenderer : SurfaceCallback {
             return
         }
 
+        val previousSurface: Surface?
         synchronized(surfaceLock) {
+            previousSurface = if (activeSurface !== surface) activeSurface else null
             activeSurface = surface
             surfaceWidth = width
             surfaceHeight = height
             visibleRect = Rect(0, 0, width, height)
+        }
+        // Önceki Binder Surface kopyasını serbest bırak ki BufferQueueProducer::disconnect(API_CPU)
+        // hemen çalışsın ve yeni Surface'te 'already connected (cur=2 req=2)' hatası oluşmasın.
+        if (previousSurface != null) {
+            try {
+                previousSurface.release()
+            } catch (_: Exception) {
+            }
         }
         Log.i(TAG, "Araç video yüzeyi bağlandı: ${width}x$height (${surfaceContainer.dpi} dpi)")
         ensureRenderLoop()
@@ -229,13 +242,35 @@ object CarSurfaceRenderer : SurfaceCallback {
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
+        releaseActiveSurface(surfaceContainer.surface)
+        Log.i(TAG, "Araç video yüzeyi ayrıldı.")
+    }
+
+    /**
+     * Aktif araç [Surface] bağlantısını sonlandırır ve `Surface.release()` çağırarak
+     * `BufferQueueProducer` CPU üretici kilidini anında bırakır.
+     */
+    fun releaseActiveSurface(destroyedSurface: Surface? = null) {
+        val surfaceToRelease: Surface?
         synchronized(surfaceLock) {
+            surfaceToRelease = activeSurface
             activeSurface = null
             surfaceWidth = 0
             surfaceHeight = 0
         }
         stopRenderLoop()
-        Log.i(TAG, "Araç video yüzeyi ayrıldı.")
+        if (surfaceToRelease != null) {
+            try {
+                surfaceToRelease.release()
+            } catch (_: Exception) {
+            }
+        }
+        if (destroyedSurface != null && destroyedSurface !== surfaceToRelease) {
+            try {
+                destroyedSurface.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**
@@ -371,22 +406,34 @@ object CarSurfaceRenderer : SurfaceCallback {
                     ).coerceIn(0.25f, 1.0f)
                     val bmpW = (vw * scale).toInt().coerceAtLeast(1)
                     val bmpH = (vh * scale).toInt().coerceAtLeast(1)
-                    val destBitmap = createBitmap(bmpW, bmpH)
+                    val existing = pixelCopyBufferBitmap
+                    val destBitmap = if (
+                        existing != null &&
+                        !existing.isRecycled &&
+                        existing.width == bmpW &&
+                        existing.height == bmpH
+                    ) {
+                        existing
+                    } else {
+                        createBitmap(bmpW, bmpH).also { pixelCopyBufferBitmap = it }
+                    }
 
                     PixelCopy.request(
                         window,
                         srcRect,
                         destBitmap,
                         { copyResult ->
-                            isPixelCopyInFlight.set(false)
-                            if (copyResult == PixelCopy.SUCCESS) {
-                                latestFrameBitmap = destBitmap
-                                drawBitmapToCarSurface(destBitmap)
-                            } else {
-                                destBitmap.recycle()
-                                targetView.post {
-                                    fallbackSoftwareCapture(targetView, bmpW, bmpH, scale)
+                            try {
+                                if (copyResult == PixelCopy.SUCCESS) {
+                                    latestFrameBitmap = destBitmap
+                                    drawBitmapToCarSurface(destBitmap)
+                                } else {
+                                    targetView.post {
+                                        fallbackSoftwareCapture(targetView, bmpW, bmpH, scale)
+                                    }
                                 }
+                            } finally {
+                                isPixelCopyInFlight.set(false)
                             }
                         },
                         bgHandler

@@ -16,8 +16,7 @@ class CompanionCarSession : Session() {
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) {
-                CompanionStateRepository.setCarConnected(true)
+            override fun onCreate(owner: LifecycleOwner) {
                 try {
                     carContext.getCarService(AppManager::class.java)
                         .setSurfaceCallback(CarSurfaceRenderer)
@@ -25,11 +24,16 @@ class CompanionCarSession : Session() {
                 }
             }
 
+            override fun onStart(owner: LifecycleOwner) {
+                CompanionStateRepository.setCarConnected(true)
+            }
+
             override fun onStop(owner: LifecycleOwner) {
                 CompanionStateRepository.setCarConnected(false)
             }
 
             override fun onDestroy(owner: LifecycleOwner) {
+                CarSurfaceRenderer.releaseActiveSurface()
                 try {
                     carContext.getCarService(AppManager::class.java)
                         .setSurfaceCallback(null)

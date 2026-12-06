@@ -186,4 +186,22 @@ class CarSurfaceRendererTest {
             assertTrue("Alt sınır dışına taşmamalı: $dst", dst.bottom <= 400.5f)
         }
     }
+
+    @Test
+    fun surfaceReplacementAndDestroy_releasesPreviousSurfaceCleanly() {
+        val secondTexture = SurfaceTexture(2)
+        val secondSurface = Surface(secondTexture)
+        val secondContainer = SurfaceContainer(secondSurface, 800, 480, 160)
+        try {
+            CarSurfaceRenderer.onSurfaceAvailable(container)
+            // Yeni yüzey geldiğinde önceki yüzey serbest bırakılmalı (BufferQueue already connected önlenir)
+            CarSurfaceRenderer.onSurfaceAvailable(secondContainer)
+            assertTrue("Yeni yüzey aktif kalmalı", secondSurface.isValid)
+
+            CarSurfaceRenderer.onSurfaceDestroyed(secondContainer)
+        } finally {
+            secondSurface.release()
+            secondTexture.release()
+        }
+    }
 }
